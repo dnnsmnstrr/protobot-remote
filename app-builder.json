@@ -1,0 +1,7 @@
+{
+  "package_name": "protobot-remote",
+  "version": "0.1.0",
+  "app_name": "ProtoBot",
+  "bin_name": "protobot_remote",
+  "description": "BLE remote control for Microbots ProtoBot on CardputerZero"
+}
