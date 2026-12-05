@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #if !USE_DESKTOP && defined(APP_HAS_BLUEZ_GIO) && APP_HAS_BLUEZ_GIO
@@ -90,6 +91,13 @@ std::string take_gerror(GError*& error) {
 }
 
 void ble_log(const std::string& msg) {
+    static const bool enabled = []() {
+        const char* env = std::getenv("PROTOBOT_BLE_DEBUG");
+        return env && env[0] != '\0' && std::strcmp(env, "0") != 0;
+    }();
+    if (!enabled) {
+        return;
+    }
     std::ofstream out("/tmp/protobot-remote.log", std::ios::app);
     if (out) {
         out << msg << "\n";

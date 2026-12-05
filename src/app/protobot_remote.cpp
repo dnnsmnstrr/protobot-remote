@@ -419,7 +419,7 @@ void ProtoBotRemote::build_shapes_view(lv_obj_t* parent) {
     shape_hint_label_ = lv_label_create(shape_info_card_);
     lv_obj_set_style_text_font(shape_hint_label_, font_tiny_, 0);
     lv_obj_align(shape_hint_label_, LV_ALIGN_BOTTOM_LEFT, 0, 1);
-    lv_label_set_text(shape_hint_label_, "Ent:Go/Stop  Q/E:Size");
+    lv_label_set_text(shape_hint_label_, "Q/E or </>: Size");
 }
 
 void ProtoBotRemote::build_footer_bar(lv_obj_t* parent) {

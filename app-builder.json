@@ -3,5 +3,37 @@
   "version": "0.1.0",
   "app_name": "ProtoBot",
   "bin_name": "protobot_remote",
-  "description": "BLE remote control for Microbots ProtoBot on CardputerZero"
+  "description": "BLE remote control for Microbots ProtoBot on CardputerZero",
+  "store": {
+    "summary": "BLE remote control for Microbots ProtoBot on CardputerZero.",
+    "description": "Drive and control a Microbots ProtoBot robot directly from your CardputerZero over Bluetooth Low Energy. Supports multi-key keyboard steering (WASD, F/Z/X/C, and Arrow keys) with smooth ramp-up and Shift full-speed boost, automatic BLE reconnect, live battery and compass heading telemetry, obstacle avoidance, face-north mode, RGB LED presets, and a Tab-toggled Preset Shapes view (Circle, Triangle, Square, Infinity, Spin).",
+    "icon": "assets/images/protobot-remote.png",
+    "screenshots": [
+      "screenshot/01-scan.png",
+      "screenshot/02-drive-dark.png",
+      "screenshot/03-shapes-dark.png",
+      "screenshot/04-drive-light.png"
+    ],
+    "categories": [
+      "utility",
+      "hardware"
+    ],
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": true,
+      "additional_hardware": false,
+      "background_service": false,
+      "external_display": false
+    },
+    "author": {
+      "display_name": "Dennis Muensterer",
+      "github": "dnnsmnstrr",
+      "email": "dennismuensterer@gmail.com"
+    },
+    "source_repo": "https://github.com/dnnsmnstrr/protobot-remote",
+    "license": "MIT",
+    "share_code": "PBOT"
+  }
 }

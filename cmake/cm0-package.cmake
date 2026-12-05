@@ -7,11 +7,9 @@
 include(GNUInstallDirs)
 
 set(APP_DISPLAY_NAME "ProtoBot" CACHE STRING "Human-readable application name used by launchers and package filename")
-set(APP_DEBIAN_REVISION "rev14" CACHE STRING "Debian package revision/vendor suffix")
+set(APP_DEBIAN_REVISION "rev15" CACHE STRING "Debian package revision/vendor suffix")
 set(APP_DEBIAN_ARCHITECTURE "arm64" CACHE STRING "Debian package architecture")
-# Deliberately a placeholder: the store rejects packages whose Maintainer is
-# still a template/M5Stack identity, so set your own name and email here.
-set(APP_MAINTAINER "CardputerZero User <local@localhost>" CACHE STRING "Debian package maintainer")
+set(APP_MAINTAINER "Dennis Muensterer <dennismuensterer@gmail.com>" CACHE STRING "Debian package maintainer")
 set(APP_PACKAGE_DESCRIPTION "BLE remote control for Microbots ProtoBot on CardputerZero" CACHE STRING "Debian package summary")
 set(APP_INSTALL_SYSTEMD_SERVICE ON CACHE BOOL "Install a systemd service file for embedded deployments")
 
