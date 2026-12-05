@@ -16,6 +16,9 @@ inline constexpr const char* kServiceUuid        = "12345678-1234-1234-1234-1234
 inline constexpr const char* kGeneralServiceUuid = "12345678-1234-1234-1234-123456789015";
 inline constexpr const char* kJoystickUuid       = "abcd1234-abcd-1234-abcd-123456789012";
 inline constexpr const char* kSettingsUuid       = "dcba4330-dcba-4321-dcba-432123456789";
+inline constexpr const char* kShapeUuid          = "dcba4327-dcba-4321-dcba-432123456789";
+inline constexpr const char* kBatteryUuid        = "56781234-5678-5678-5678-567812345671";
+inline constexpr const char* kMetricsUuid        = "dcba4322-dcba-4321-dcba-432123456789";
 
 inline constexpr uint8_t kAxisMin     = 0;
 inline constexpr uint8_t kAxisNeutral = 100;
@@ -57,11 +60,28 @@ struct ProtoBotSettings {
     }
 };
 
+struct ProtoBotShapeCommand {
+    bool enabled{false};
+    uint8_t shape_num{1}; // 1=Circle, 2=Triangle, 3=Square, 4=Infinity, 5=Spin
+    uint8_t size_thr{60}; // 0..100
+    bool loop{false};
+
+    std::array<uint8_t, 4> to_packet() const {
+        return {
+            static_cast<uint8_t>(enabled ? 1 : 0),
+            shape_num,
+            size_thr,
+            static_cast<uint8_t>(loop ? 1 : 0),
+        };
+    }
+};
+
 enum class ConnectionState : uint8_t {
     Idle = 0,
     Scanning,
     Connecting,
     Connected,
+    Reconnecting,
     Disconnecting,
     Error,
 };
@@ -77,6 +97,8 @@ struct ClientSnapshot {
     std::vector<ProtoBotDevice> devices;
     uint8_t last_x{kAxisNeutral};
     uint8_t last_y{kAxisNeutral};
+    int16_t battery_percent{-1}; // -1 = unknown, 0..100 = %, >100 = charging/USB
+    int16_t heading_deg{-1};     // -1 = unknown, 0..359 deg
     uint64_t packets_sent{0};
     uint64_t write_errors{0};
 };
@@ -97,6 +119,7 @@ public:
 
     void set_joystick(uint8_t x, uint8_t y);
     void set_settings(const ProtoBotSettings& settings);
+    void send_shape(const ProtoBotShapeCommand& shape);
     void emergency_stop();
 
     ClientSnapshot snapshot() const;
@@ -120,12 +143,20 @@ private:
     PendingAction pending_action_{PendingAction::None};
     std::string pending_device_id_;
 
+    bool auto_reconnect_{false};
+    std::string last_device_id_;
+    std::string last_device_name_;
+    std::string last_device_address_;
+
     uint8_t target_x_{kAxisNeutral};
     uint8_t target_y_{kAxisNeutral};
     bool joystick_dirty_{false};
 
     ProtoBotSettings settings_{};
     bool settings_dirty_{false};
+
+    ProtoBotShapeCommand shape_{};
+    bool shape_dirty_{false};
 
     ClientSnapshot state_{};
 };

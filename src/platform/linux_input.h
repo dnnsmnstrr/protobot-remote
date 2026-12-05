@@ -23,6 +23,7 @@ struct DriveKeys {
     bool backward{false};
     bool left{false};
     bool right{false};
+    bool boost{false};
 
     bool any() const { return forward || backward || left || right; }
 };
@@ -37,6 +38,7 @@ void clear_key_release_listener(KeyReleaseListener listener, void* user_data);
 void set_global_key_listener(GlobalKeyListener listener, void* user_data);
 void clear_global_key_listener(GlobalKeyListener listener, void* user_data);
 void update_drive_key(uint32_t key, bool pressed);
+void set_drive_boost(bool active);
 void clear_drive_keys();
 DriveKeys current_drive_keys();
 const char* describe_key(uint32_t key);

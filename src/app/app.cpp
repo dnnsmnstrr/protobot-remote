@@ -153,13 +153,74 @@ private:
         }
 
         if (remote_.is_driving_view()) {
+            if (key == '\t') {
+                remote_.toggle_shapes_view();
+                return true;
+            }
+            if (key == ' ') {
+                remote_.emergency_stop();
+                return true;
+            }
+            if (key == LV_KEY_BACKSPACE) {
+                remote_.disconnect_and_return();
+                return true;
+            }
+
+            if (remote_.is_shapes_view()) {
+                switch (key) {
+                    case LV_KEY_UP:
+                    case 'w':
+                    case 'W':
+                    case 'f':
+                    case 'F':
+                        remote_.select_prev_shape();
+                        return true;
+                    case LV_KEY_DOWN:
+                    case 's':
+                    case 'S':
+                    case 'x':
+                    case 'X':
+                        remote_.select_next_shape();
+                        return true;
+                    case LV_KEY_ENTER:
+                        remote_.toggle_selected_shape();
+                        return true;
+                    case '1': remote_.trigger_shape_at(0); return true;
+                    case '2': remote_.trigger_shape_at(1); return true;
+                    case '3': remote_.trigger_shape_at(2); return true;
+                    case '4': remote_.trigger_shape_at(3); return true;
+                    case '5': remote_.trigger_shape_at(4); return true;
+                    case LV_KEY_LEFT:
+                    case 'a':
+                    case 'A':
+                    case 'z':
+                    case 'Z':
+                    case 'q':
+                    case 'Q':
+                    case '-':
+                        remote_.adjust_shape_size(-10);
+                        return true;
+                    case LV_KEY_RIGHT:
+                    case 'd':
+                    case 'D':
+                    case 'c':
+                    case 'C':
+                    case 'e':
+                    case 'E':
+                    case '+':
+                    case '=':
+                        remote_.adjust_shape_size(10);
+                        return true;
+                    case 'l':
+                    case 'L':
+                        remote_.toggle_shape_loop();
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+
             switch (key) {
-                case ' ':
-                    remote_.emergency_stop();
-                    return true;
-                case LV_KEY_BACKSPACE:
-                    remote_.disconnect_and_return();
-                    return true;
                 case '1': remote_.set_speed_level(1); return true;
                 case '2': remote_.set_speed_level(2); return true;
                 case '3': remote_.set_speed_level(3); return true;

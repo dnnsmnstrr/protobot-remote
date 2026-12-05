@@ -52,6 +52,7 @@ constexpr uint32_t kBitD = 1U << 10;
 constexpr uint32_t kBitC = 1U << 11;
 
 uint32_t held_drive_bits = 0;
+bool drive_boost_held = false;
 
 uint32_t drive_key_to_bit(uint32_t key) {
     switch (key) {
@@ -345,6 +346,7 @@ void evdev_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
 
         if (input.code == KEY_LEFTSHIFT || input.code == KEY_RIGHTSHIFT) {
             keypad->shift_pressed = input.value != 0;
+            set_drive_boost(keypad->shift_pressed);
             continue;
         }
         const auto key = map_evdev_key(input.code, keypad->shift_pressed);
@@ -523,12 +525,25 @@ void update_drive_key(uint32_t key, bool pressed) {
     if (pressed) {
         held_drive_bits |= bit;
     } else {
-        held_drive_bits &= ~bit;
+        // On CardputerZero's hardware Fn layer, Fn+F/X/Z/C emits Arrow keys.
+        // If Fn is released before the letter key, the release may arrive as
+        // the paired key (e.g. UP press -> F release), so clear both paired bits.
+        uint32_t clear_mask = bit;
+        if (bit & (kBitUp | kBitF)) clear_mask |= (kBitUp | kBitF);
+        if (bit & (kBitDown | kBitX)) clear_mask |= (kBitDown | kBitX);
+        if (bit & (kBitLeft | kBitZ)) clear_mask |= (kBitLeft | kBitZ);
+        if (bit & (kBitRight | kBitC)) clear_mask |= (kBitRight | kBitC);
+        held_drive_bits &= ~clear_mask;
     }
+}
+
+void set_drive_boost(bool active) {
+    drive_boost_held = active;
 }
 
 void clear_drive_keys() {
     held_drive_bits = 0;
+    drive_boost_held = false;
 }
 
 DriveKeys current_drive_keys() {
@@ -537,6 +552,7 @@ DriveKeys current_drive_keys() {
     keys.backward = (held_drive_bits & (kBitDown | kBitS | kBitX)) != 0;
     keys.left = (held_drive_bits & (kBitLeft | kBitA | kBitZ)) != 0;
     keys.right = (held_drive_bits & (kBitRight | kBitD | kBitC)) != 0;
+    keys.boost = drive_boost_held;
     return keys;
 }
 

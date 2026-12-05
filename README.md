@@ -4,9 +4,10 @@ A 320 × 170 LVGL BLE remote control app for the [Microbots ProtoBot](https://gi
 
 ## Features
 
-- **BLE discovery & GATT control** over Linux BlueZ (GIO/D-Bus) on CardputerZero, with a simulated BLE backend on the macOS desktop simulator.
-- **Multi-key keyboard driving** (`WASD`, Arrow keys, or `F/Z/X/C`) with independent press/release tracking for smooth diagonals and automatic neutral (`[100, 100]`) stop on release, disconnect, or exit.
-- **Live Drive HUD** showing the virtual joystick position, `[X, Y]` values, speed level (`1–5`), obstacle avoidance, face-north mode, RGB LED color preset, and TX/ERR counters.
+- **BLE discovery, GATT control & auto-reconnect** over Linux BlueZ (GIO/D-Bus) on CardputerZero, with a simulated BLE backend on the macOS desktop simulator.
+- **Multi-key keyboard driving** (`WASD`, Arrow keys, or `F/Z/X/C`) with independent press/release tracking, gentler turning with smooth ramp-up, **Shift** full-speed boost, and instant neutral (`[100, 100]`) stop on release, disconnect, or exit.
+- **Live Drive HUD & telemetry** showing the virtual joystick position, `[X, Y]` values, battery percentage (`BAT XX%`), compass heading (`HDG`), speed level (`1–5`), obstacle avoidance, face-north mode, and RGB LED color presets.
+- **Preset Shapes view (`Tab`)** to run ProtoBot's built-in shapes (`Circle`, `Triangle`, `Square`, `Infinity`, `Spin`) with adjustable size and loop mode.
 
 ## Controls
 
@@ -20,14 +21,24 @@ A 320 × 170 LVGL BLE remote control app for the [Microbots ProtoBot](https://gi
 
 ### Drive HUD screen
 - **W/A/S/D**, **Arrow keys**, or **F/Z/X/C**: Drive (supports simultaneous diagonals)
-- **Space**: Emergency stop (immediately sends `[100, 100]`)
+- **Shift (hold)**: Boost to 100% full speed while driving
+- **Space**: Emergency stop (immediately sends `[100, 100]` and stops any active shape)
 - **1–5** (or **Q/-** and **E/+**): Set speed level (`35%` to `100%`)
 - **O**: Toggle obstacle avoidance
 - **N**: Toggle face-north mode
 - **L**: Cycle onboard RGB LED color preset
+- **Tab**: Switch to Preset Shapes view
 - **T**: Toggle dark / light theme
 - **Esc** (short press) or **Backspace**: Stop robot and disconnect back to scan screen
 - **Esc** (hold): Stop robot and quit
+
+### Preset Shapes screen (`Tab` while connected)
+- **Up / Down** (`W/S`, `F/X`, Arrow keys): Select shape (`Circle`, `Triangle`, `Square`, `Infinity`, `Spin`)
+- **Enter** or **1–5**: Start or stop the selected shape
+- **Left / Right** (`A/D`, `Z/C`, `Q/E`, `-/+`): Adjust shape size (`10%–100%`)
+- **L**: Toggle continuous loop
+- **Space**: Stop immediately
+- **Tab**: Return to Drive HUD
 
 ## BLE Protocol (`microbotsio/ProtoBot`)
 

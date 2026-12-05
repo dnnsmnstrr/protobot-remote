@@ -32,9 +32,35 @@ constexpr std::array<LedPreset, 7> kLedPresets = {{
     {"Off", false, 0x00, 0x00, 0x00},
 }};
 
-// Speed levels 1..5 map to joystick deflection amplitude (0..100 around neutral 100)
-// and ProtoBot settings speed_reduction byte (1..5).
-constexpr std::array<int, 5> kSpeedAmplitudes = {35, 55, 75, 90, 100};
+struct ShapePreset {
+    uint8_t id;
+    const char* name;
+};
+
+constexpr std::array<ShapePreset, 5> kShapePresets = {{
+    {1, "1. Circle"},
+    {2, "2. Triangle"},
+    {3, "3. Square"},
+    {4, "4. Infinity"},
+    {5, "5. Spin"},
+}};
+
+// Speed levels 1..5 map to forward/reverse joystick amplitude (0..100 around neutral 100)
+// and gentler in-place turn amplitude so left/right rotations stay smooth and controllable.
+constexpr std::array<int, 5> kSpeedAmplitudes = {35, 52, 68, 84, 100};
+constexpr std::array<int, 5> kTurnAmplitudes  = {24, 27, 31, 37, 44};
+
+double ramp_axis(double current, double target, double max_step) {
+    // Snap immediately back to neutral (100) on key release for crisp stopping.
+    if (std::abs(target - 100.0) < 0.5) {
+        return 100.0;
+    }
+    const double delta = target - current;
+    if (std::abs(delta) <= max_step) {
+        return target;
+    }
+    return current + (delta > 0.0 ? max_step : -max_step);
+}
 
 constexpr int kTopBarHeight = 24;
 constexpr int kFooterHeight = 20;
@@ -42,6 +68,12 @@ constexpr int kBodyTop = kTopBarHeight;
 constexpr int kBodyHeight = view::kScreenHeight - kTopBarHeight - kFooterHeight; // 126px
 constexpr int kJoyPadSize = 90;
 constexpr int kJoyKnobSize = 14;
+
+const char* heading_cardinal(int deg) {
+    static constexpr const char* kDirs[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    const int idx = ((deg + 22) % 360) / 45;
+    return kDirs[idx];
+}
 
 std::string build_device_signature(const std::vector<platform::ble::ProtoBotDevice>& devices,
                                    size_t selected) {
@@ -99,9 +131,11 @@ lv_obj_t* ProtoBotRemote::create_screen(bool dark_mode) {
     build_top_bar(screen_);
     build_scan_view(screen_);
     build_drive_view(screen_);
+    build_shapes_view(screen_);
     build_footer_bar(screen_);
 
     lv_obj_add_flag(drive_panel_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(shapes_panel_, LV_OBJ_FLAG_HIDDEN);
     apply_theme();
 
     poll_timer_ = lv_timer_create(poll_timer_cb, 33, this);
@@ -136,9 +170,14 @@ void ProtoBotRemote::build_top_bar(lv_obj_t* parent) {
     title_label_ = lv_label_create(top_bar_);
     lv_obj_set_style_text_font(title_label_, font_title_, 0);
     lv_label_set_long_mode(title_label_, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(title_label_, 210);
+    lv_obj_set_width(title_label_, 142);
     lv_obj_align(title_label_, LV_ALIGN_LEFT_MID, 15, 0);
     lv_label_set_text(title_label_, "ProtoBot Remote");
+
+    battery_label_ = lv_label_create(top_bar_);
+    lv_obj_set_style_text_font(battery_label_, font_small_, 0);
+    lv_obj_align(battery_label_, LV_ALIGN_RIGHT_MID, -70, 0);
+    lv_label_set_text(battery_label_, "");
 
     mode_badge_ = lv_obj_create(top_bar_);
     lv_obj_set_size(mode_badge_, 64, 16);
@@ -224,22 +263,22 @@ void ProtoBotRemote::build_drive_view(lv_obj_t* parent) {
 
     dir_up_label_ = lv_label_create(joy_pad_);
     lv_obj_set_style_text_font(dir_up_label_, font_tiny_, 0);
-    lv_label_set_text(dir_up_label_, "W");
+    lv_label_set_text(dir_up_label_, "^");
     lv_obj_align(dir_up_label_, LV_ALIGN_TOP_MID, 0, 1);
 
     dir_down_label_ = lv_label_create(joy_pad_);
     lv_obj_set_style_text_font(dir_down_label_, font_tiny_, 0);
-    lv_label_set_text(dir_down_label_, "S");
+    lv_label_set_text(dir_down_label_, "v");
     lv_obj_align(dir_down_label_, LV_ALIGN_BOTTOM_MID, 0, -1);
 
     dir_left_label_ = lv_label_create(joy_pad_);
     lv_obj_set_style_text_font(dir_left_label_, font_tiny_, 0);
-    lv_label_set_text(dir_left_label_, "A");
+    lv_label_set_text(dir_left_label_, "<");
     lv_obj_align(dir_left_label_, LV_ALIGN_LEFT_MID, 3, 0);
 
     dir_right_label_ = lv_label_create(joy_pad_);
     lv_obj_set_style_text_font(dir_right_label_, font_tiny_, 0);
-    lv_label_set_text(dir_right_label_, "D");
+    lv_label_set_text(dir_right_label_, ">");
     lv_obj_align(dir_right_label_, LV_ALIGN_RIGHT_MID, -3, 0);
 
     joy_knob_ = lv_obj_create(joy_pad_);
@@ -299,6 +338,88 @@ void ProtoBotRemote::build_drive_view(lv_obj_t* parent) {
     lv_obj_set_style_text_font(tx_label_, font_tiny_, 0);
     lv_obj_align(tx_label_, LV_ALIGN_BOTTOM_LEFT, 0, 1);
     lv_label_set_text(tx_label_, "TX: 0  ERR: 0");
+}
+
+void ProtoBotRemote::build_shapes_view(lv_obj_t* parent) {
+    shapes_panel_ = lv_obj_create(parent);
+    lv_obj_set_pos(shapes_panel_, 0, kBodyTop);
+    lv_obj_set_size(shapes_panel_, view::kScreenWidth, kBodyHeight);
+    lv_obj_set_style_radius(shapes_panel_, 0, 0);
+    lv_obj_set_style_border_width(shapes_panel_, 0, 0);
+    lv_obj_set_style_pad_all(shapes_panel_, 6, 0);
+    lv_obj_remove_flag(shapes_panel_, LV_OBJ_FLAG_SCROLLABLE);
+
+    shapes_list_ = lv_obj_create(shapes_panel_);
+    lv_obj_set_pos(shapes_list_, 0, 0);
+    lv_obj_set_size(shapes_list_, 158, kBodyHeight - 12);
+    lv_obj_set_style_radius(shapes_list_, 6, 0);
+    lv_obj_set_style_border_width(shapes_list_, 1, 0);
+    lv_obj_set_style_pad_all(shapes_list_, 4, 0);
+    lv_obj_set_style_pad_row(shapes_list_, 2, 0);
+    lv_obj_set_flex_flow(shapes_list_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(shapes_list_, LV_OBJ_FLAG_SCROLLABLE);
+
+    shape_rows_.clear();
+    shape_row_labels_.clear();
+    shape_row_badges_.clear();
+    for (const auto& preset : kShapePresets) {
+        auto* row = lv_obj_create(shapes_list_);
+        lv_obj_set_size(row, LV_PCT(100), 19);
+        lv_obj_set_style_radius(row, 4, 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_pad_hor(row, 6, 0);
+        lv_obj_set_style_pad_ver(row, 0, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        auto* name_lbl = lv_label_create(row);
+        lv_obj_set_style_text_font(name_lbl, font_small_, 0);
+        lv_obj_align(name_lbl, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_label_set_text(name_lbl, preset.name);
+
+        auto* badge_lbl = lv_label_create(row);
+        lv_obj_set_style_text_font(badge_lbl, font_tiny_, 0);
+        lv_obj_align(badge_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_label_set_text(badge_lbl, "");
+
+        shape_rows_.push_back(row);
+        shape_row_labels_.push_back(name_lbl);
+        shape_row_badges_.push_back(badge_lbl);
+    }
+
+    shape_info_card_ = lv_obj_create(shapes_panel_);
+    lv_obj_set_pos(shape_info_card_, 164, 0);
+    lv_obj_set_size(shape_info_card_, 144, kBodyHeight - 12);
+    lv_obj_set_style_radius(shape_info_card_, 6, 0);
+    lv_obj_set_style_border_width(shape_info_card_, 1, 0);
+    lv_obj_set_style_pad_hor(shape_info_card_, 8, 0);
+    lv_obj_set_style_pad_ver(shape_info_card_, 6, 0);
+    lv_obj_remove_flag(shape_info_card_, LV_OBJ_FLAG_SCROLLABLE);
+
+    shape_size_label_ = lv_label_create(shape_info_card_);
+    lv_obj_set_style_text_font(shape_size_label_, font_small_, 0);
+    lv_obj_set_pos(shape_size_label_, 0, 0);
+    lv_label_set_text(shape_size_label_, "Size: 60%");
+
+    shape_size_bar_ = lv_bar_create(shape_info_card_);
+    lv_obj_set_pos(shape_size_bar_, 0, 17);
+    lv_obj_set_size(shape_size_bar_, 126, 8);
+    lv_bar_set_range(shape_size_bar_, 10, 100);
+    lv_bar_set_value(shape_size_bar_, shape_size_, LV_ANIM_OFF);
+
+    shape_loop_label_ = lv_label_create(shape_info_card_);
+    lv_obj_set_style_text_font(shape_loop_label_, font_small_, 0);
+    lv_obj_set_pos(shape_loop_label_, 0, 34);
+    lv_label_set_text(shape_loop_label_, "[L] Loop: OFF");
+
+    shape_state_label_ = lv_label_create(shape_info_card_);
+    lv_obj_set_style_text_font(shape_state_label_, font_small_, 0);
+    lv_obj_set_pos(shape_state_label_, 0, 56);
+    lv_label_set_text(shape_state_label_, "State: IDLE");
+
+    shape_hint_label_ = lv_label_create(shape_info_card_);
+    lv_obj_set_style_text_font(shape_hint_label_, font_tiny_, 0);
+    lv_obj_align(shape_hint_label_, LV_ALIGN_BOTTOM_LEFT, 0, 1);
+    lv_label_set_text(shape_hint_label_, "Ent:Go/Stop  Q/E:Size");
 }
 
 void ProtoBotRemote::build_footer_bar(lv_obj_t* parent) {
@@ -361,6 +482,19 @@ void ProtoBotRemote::apply_theme() {
     lv_obj_set_style_border_color(led_swatch_, p.border, 0);
     lv_obj_set_style_text_color(tx_label_, p.text_disabled, 0);
 
+    lv_obj_set_style_bg_color(shapes_panel_, p.background, 0);
+    lv_obj_set_style_bg_opa(shapes_panel_, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(shapes_list_, p.surface, 0);
+    lv_obj_set_style_border_color(shapes_list_, p.border, 0);
+    lv_obj_set_style_bg_color(shape_info_card_, p.surface, 0);
+    lv_obj_set_style_border_color(shape_info_card_, p.border, 0);
+    lv_obj_set_style_text_color(shape_size_label_, p.text, 0);
+    lv_obj_set_style_bg_color(shape_size_bar_, p.button, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(shape_size_bar_, p.info, LV_PART_INDICATOR);
+    lv_obj_set_style_text_color(shape_loop_label_, p.text, 0);
+    lv_obj_set_style_text_color(shape_state_label_, p.text, 0);
+    lv_obj_set_style_text_color(shape_hint_label_, p.text_disabled, 0);
+
     lv_obj_set_style_bg_color(footer_bar_, p.bar, 0);
     lv_obj_set_style_bg_opa(footer_bar_, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(footer_label_, p.text_disabled, 0);
@@ -380,33 +514,63 @@ void ProtoBotRemote::on_poll_tick() {
     refresh_top_bar(snap);
 
     if (driving_view_) {
-        const auto keys = platform::current_drive_keys();
-        int dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-        int dy = (keys.forward ? 1 : 0) - (keys.backward ? 1 : 0);
+        if (shapes_view_) {
+            smoothed_x_ = 100.0;
+            smoothed_y_ = 100.0;
+            refresh_shapes_view(snap);
+        } else if (snap.state == platform::ble::ConnectionState::Connected) {
+            const auto keys = platform::current_drive_keys();
+            const int dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+            const int dy = (keys.forward ? 1 : 0) - (keys.backward ? 1 : 0);
 
-        const int amp = kSpeedAmplitudes[static_cast<size_t>(std::clamp(speed_level_, 1, 5) - 1)];
-        // Normalize diagonals slightly so cornering stays smooth and controllable.
-        double fx = static_cast<double>(dx);
-        double fy = static_cast<double>(dy);
-        if (dx != 0 && dy != 0) {
-            constexpr double kInvSqrt2 = 0.70710678;
-            fx *= kInvSqrt2;
-            fy *= kInvSqrt2;
+            const auto idx = static_cast<size_t>(std::clamp(speed_level_, 1, 5) - 1);
+            const double fwd_amp = keys.boost ? 100.0 : static_cast<double>(kSpeedAmplitudes[idx]);
+            const double turn_amp = keys.boost ? static_cast<double>(kTurnAmplitudes[4])
+                                               : static_cast<double>(kTurnAmplitudes[idx]);
+
+            double target_x = 100.0;
+            double target_y = 100.0;
+            if (dx != 0 && dy != 0) {
+                // Smooth carving arc when driving + turning simultaneously.
+                target_y = 100.0 + static_cast<double>(dy) * (fwd_amp * 0.90);
+                target_x = 100.0 + static_cast<double>(dx) * (turn_amp * 0.90);
+            } else if (dy != 0) {
+                target_y = 100.0 + static_cast<double>(dy) * fwd_amp;
+            } else if (dx != 0) {
+                // Gentle in-place rotation.
+                target_x = 100.0 + static_cast<double>(dx) * turn_amp;
+            }
+
+            // Poll timer runs at ~30 Hz (33 ms): ramp smoothly on press (~180 ms),
+            // snappier under Shift boost, snap to 100 immediately on release.
+            smoothed_x_ = ramp_axis(smoothed_x_, target_x, keys.boost ? 14.0 : 9.0);
+            smoothed_y_ = ramp_axis(smoothed_y_, target_y, keys.boost ? 20.0 : 12.0);
+
+            int x = static_cast<int>(std::lround(smoothed_x_));
+            const int y = static_cast<int>(std::lround(smoothed_y_));
+            // ProtoBot DriveHandler mirrors xy_angle (180 - xy_angle) for non-spin angles,
+            // which inverts X relative to pure in-place spin whenever Y != 100.
+            if (x != 100 && y != 100) {
+                x = 200 - x;
+            }
+            client_.set_joystick(static_cast<uint8_t>(std::clamp(x, 0, 200)),
+                                 static_cast<uint8_t>(std::clamp(y, 0, 200)));
+            refresh_drive_hud(snap);
+        } else {
+            smoothed_x_ = 100.0;
+            smoothed_y_ = 100.0;
+            refresh_drive_hud(snap);
         }
-
-        const int x = 100 + static_cast<int>(std::lround(fx * amp));
-        const int y = 100 + static_cast<int>(std::lround(fy * amp));
-        client_.set_joystick(static_cast<uint8_t>(std::clamp(x, 0, 200)),
-                             static_cast<uint8_t>(std::clamp(y, 0, 200)));
-
-        refresh_drive_hud(snap);
     } else {
+        smoothed_x_ = 100.0;
+        smoothed_y_ = 100.0;
         refresh_scan_list(snap);
     }
 }
 
 void ProtoBotRemote::sync_view_mode(const platform::ble::ClientSnapshot& snap) {
-    const bool should_drive = (snap.state == platform::ble::ConnectionState::Connected);
+    const bool should_drive = (snap.state == platform::ble::ConnectionState::Connected ||
+                               snap.state == platform::ble::ConnectionState::Reconnecting);
     if (should_drive == driving_view_) {
         return;
     }
@@ -414,15 +578,36 @@ void ProtoBotRemote::sync_view_mode(const platform::ble::ClientSnapshot& snap) {
     driving_view_ = should_drive;
     if (driving_view_) {
         platform::clear_drive_keys();
+        shapes_view_ = false;
+        shape_running_ = false;
+        active_shape_num_ = 0;
         lv_obj_add_flag(scan_panel_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(drive_panel_, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(footer_label_, "WASD:Drive  1-5:Spd  Spc:Stop  Esc:Disc");
+        update_connected_subview();
     } else {
         platform::clear_drive_keys();
+        shapes_view_ = false;
+        shape_running_ = false;
+        active_shape_num_ = 0;
         lv_obj_add_flag(drive_panel_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(shapes_panel_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(scan_panel_, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(footer_label_, "R:Scan  Tab:All  Ent:Conn  HoldEsc:Quit");
         last_device_list_signature_.clear();
+    }
+}
+
+void ProtoBotRemote::update_connected_subview() {
+    if (!driving_view_) return;
+    if (shapes_view_) {
+        platform::clear_drive_keys();
+        client_.set_joystick(platform::ble::kAxisNeutral, platform::ble::kAxisNeutral);
+        lv_obj_add_flag(drive_panel_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(shapes_panel_, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(footer_label_, "1-5/Ent:Run  L:Loop  Spc:Stop  Tab:Drive");
+    } else {
+        lv_obj_add_flag(shapes_panel_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(drive_panel_, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(footer_label_, "Drive:WASD/Arr  Tab:Shapes  Spc:Stop");
     }
 }
 
@@ -435,6 +620,7 @@ void ProtoBotRemote::refresh_top_bar(const platform::ble::ClientSnapshot& snap) 
             break;
         case platform::ble::ConnectionState::Scanning:
         case platform::ble::ConnectionState::Connecting:
+        case platform::ble::ConnectionState::Reconnecting:
         case platform::ble::ConnectionState::Disconnecting:
             dot_color = p.warning;
             break;
@@ -447,16 +633,44 @@ void ProtoBotRemote::refresh_top_bar(const platform::ble::ClientSnapshot& snap) 
     }
     lv_obj_set_style_bg_color(status_dot_, dot_color, 0);
 
-    if (snap.state == platform::ble::ConnectionState::Connected && !snap.connected_name.empty()) {
+    if ((snap.state == platform::ble::ConnectionState::Connected ||
+         snap.state == platform::ble::ConnectionState::Reconnecting) &&
+        !snap.connected_name.empty()) {
         lv_label_set_text(title_label_, snap.connected_name.c_str());
     } else {
         lv_label_set_text(title_label_, "ProtoBot Remote");
+    }
+
+    if (snap.state == platform::ble::ConnectionState::Connected ||
+        snap.state == platform::ble::ConnectionState::Reconnecting) {
+        if (snap.battery_percent < 0) {
+            lv_label_set_text(battery_label_, "BAT --%");
+            lv_obj_set_style_text_color(battery_label_, p.text_disabled, 0);
+        } else if (snap.battery_percent > 100) {
+            lv_label_set_text(battery_label_, "BAT CHG");
+            lv_obj_set_style_text_color(battery_label_, p.info, 0);
+        } else {
+            char bat_buf[16];
+            std::snprintf(bat_buf, sizeof(bat_buf), "BAT %d%%", static_cast<int>(snap.battery_percent));
+            lv_label_set_text(battery_label_, bat_buf);
+            if (snap.battery_percent >= 50) {
+                lv_obj_set_style_text_color(battery_label_, p.success, 0);
+            } else if (snap.battery_percent >= 20) {
+                lv_obj_set_style_text_color(battery_label_, p.warning, 0);
+            } else {
+                lv_obj_set_style_text_color(battery_label_, p.error, 0);
+            }
+        }
+    } else {
+        lv_label_set_text(battery_label_, "");
     }
 
     if (snap.simulated) {
         lv_label_set_text(mode_badge_label_, "SIM BLE");
     } else if (snap.state == platform::ble::ConnectionState::Connected) {
         lv_label_set_text(mode_badge_label_, "LINKED");
+    } else if (snap.state == platform::ble::ConnectionState::Reconnecting) {
+        lv_label_set_text(mode_badge_label_, "RECONN");
     } else if (snap.state == platform::ble::ConnectionState::Scanning) {
         lv_label_set_text(mode_badge_label_, "SCAN");
     } else {
@@ -581,10 +795,10 @@ void ProtoBotRemote::refresh_drive_hud(const platform::ble::ClientSnapshot& snap
     lv_obj_set_style_text_color(dir_left_label_, keys.left ? p.primary : p.text_disabled, 0);
     lv_obj_set_style_text_color(dir_right_label_, keys.right ? p.primary : p.text_disabled, 0);
 
-    // Move knob relative to center of joy_pad_
+    // Move knob relative to center of joy_pad_ using intuitive user direction
     const int max_offset = (kJoyPadSize - kJoyKnobSize) / 2 - 4;
-    const int x_val = static_cast<int>(snap.last_x);
-    const int y_val = static_cast<int>(snap.last_y);
+    const int x_val = static_cast<int>(std::lround(smoothed_x_));
+    const int y_val = static_cast<int>(std::lround(smoothed_y_));
     const int offset_x = ((x_val - 100) * max_offset) / 100;
     const int offset_y = -(((y_val - 100) * max_offset) / 100);
     lv_obj_align(joy_knob_, LV_ALIGN_CENTER, offset_x, offset_y);
@@ -593,14 +807,27 @@ void ProtoBotRemote::refresh_drive_hud(const platform::ble::ClientSnapshot& snap
                               0);
 
     char xy_buf[32];
-    std::snprintf(xy_buf, sizeof(xy_buf), "X:%3d  Y:%3d", x_val, y_val);
+    std::snprintf(xy_buf,
+                  sizeof(xy_buf),
+                  "X:%3d  Y:%3d",
+                  static_cast<int>(snap.last_x),
+                  static_cast<int>(snap.last_y));
     lv_label_set_text(joy_xy_label_, xy_buf);
 
-    const int amp = kSpeedAmplitudes[static_cast<size_t>(std::clamp(speed_level_, 1, 5) - 1)];
-    char spd_buf[32];
-    std::snprintf(spd_buf, sizeof(spd_buf), "Speed: %d/5 (%d%%)", speed_level_, amp);
-    lv_label_set_text(speed_value_label_, spd_buf);
-    lv_bar_set_value(speed_bar_, speed_level_, LV_ANIM_OFF);
+    if (keys.boost) {
+        lv_label_set_text(speed_value_label_, "BOOST! (100%)");
+        lv_obj_set_style_text_color(speed_value_label_, p.warning, 0);
+        lv_bar_set_value(speed_bar_, 5, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(speed_bar_, p.warning, LV_PART_INDICATOR);
+    } else {
+        const int amp = kSpeedAmplitudes[static_cast<size_t>(std::clamp(speed_level_, 1, 5) - 1)];
+        char spd_buf[32];
+        std::snprintf(spd_buf, sizeof(spd_buf), "Speed: %d/5 (%d%%)", speed_level_, amp);
+        lv_label_set_text(speed_value_label_, spd_buf);
+        lv_obj_set_style_text_color(speed_value_label_, p.text, 0);
+        lv_bar_set_value(speed_bar_, speed_level_, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(speed_bar_, p.primary, LV_PART_INDICATOR);
+    }
 
     lv_label_set_text(avoid_value_label_,
                       settings_.avoid_on ? "[O] Avoid: ON" : "[O] Avoid: OFF");
@@ -618,13 +845,64 @@ void ProtoBotRemote::refresh_drive_hud(const platform::ble::ClientSnapshot& snap
                               preset.on ? lv_color_make(preset.r, preset.g, preset.b) : p.background,
                               0);
 
-    char tx_buf[40];
-    std::snprintf(tx_buf,
-                  sizeof(tx_buf),
-                  "TX:%llu  ERR:%llu",
-                  static_cast<unsigned long long>(snap.packets_sent),
-                  static_cast<unsigned long long>(snap.write_errors));
-    lv_label_set_text(tx_label_, tx_buf);
+    if (snap.state == platform::ble::ConnectionState::Reconnecting) {
+        lv_label_set_text(tx_label_, "Reconnecting...");
+        lv_obj_set_style_text_color(tx_label_, p.warning, 0);
+    } else {
+        char tx_buf[48];
+        if (snap.heading_deg >= 0) {
+            std::snprintf(tx_buf,
+                          sizeof(tx_buf),
+                          "HDG:%3d %s  TX:%llu",
+                          static_cast<int>(snap.heading_deg),
+                          heading_cardinal(snap.heading_deg),
+                          static_cast<unsigned long long>(snap.packets_sent));
+        } else {
+            std::snprintf(tx_buf,
+                          sizeof(tx_buf),
+                          "TX:%llu  ERR:%llu",
+                          static_cast<unsigned long long>(snap.packets_sent),
+                          static_cast<unsigned long long>(snap.write_errors));
+        }
+        lv_label_set_text(tx_label_, tx_buf);
+        lv_obj_set_style_text_color(tx_label_, p.text_disabled, 0);
+    }
+}
+
+void ProtoBotRemote::refresh_shapes_view(const platform::ble::ClientSnapshot& snap) {
+    const auto p = view::palette(dark_mode_);
+
+    for (size_t i = 0; i < shape_rows_.size() && i < kShapePresets.size(); ++i) {
+        const bool selected = (i == selected_shape_index_);
+        const bool active = shape_running_ && (kShapePresets[i].id == active_shape_num_);
+        auto* row = shape_rows_[i];
+        lv_obj_set_style_border_width(row, selected ? 1 : 0, 0);
+        lv_obj_set_style_border_color(row, active ? p.success : p.primary, 0);
+        lv_obj_set_style_bg_color(row, selected ? (active ? p.success : p.primary) : p.button, 0);
+        lv_obj_set_style_bg_opa(row, selected ? LV_OPA_30 : LV_OPA_50, 0);
+        lv_obj_set_style_text_color(shape_row_labels_[i], p.text, 0);
+        lv_label_set_text(shape_row_badges_[i], active ? "RUN" : "");
+        lv_obj_set_style_text_color(shape_row_badges_[i], p.success, 0);
+    }
+
+    char size_buf[24];
+    std::snprintf(size_buf, sizeof(size_buf), "Size: %d%%", shape_size_);
+    lv_label_set_text(shape_size_label_, size_buf);
+    lv_bar_set_value(shape_size_bar_, shape_size_, LV_ANIM_OFF);
+
+    lv_label_set_text(shape_loop_label_, shape_loop_ ? "[L] Loop: ON" : "[L] Loop: OFF");
+    lv_obj_set_style_text_color(shape_loop_label_, shape_loop_ ? p.info : p.text, 0);
+
+    if (snap.state == platform::ble::ConnectionState::Reconnecting) {
+        lv_label_set_text(shape_state_label_, "Reconnecting...");
+        lv_obj_set_style_text_color(shape_state_label_, p.warning, 0);
+    } else if (shape_running_) {
+        lv_label_set_text(shape_state_label_, "State: RUNNING");
+        lv_obj_set_style_text_color(shape_state_label_, p.success, 0);
+    } else {
+        lv_label_set_text(shape_state_label_, "State: IDLE");
+        lv_obj_set_style_text_color(shape_state_label_, p.text_disabled, 0);
+    }
 }
 
 void ProtoBotRemote::push_settings() {
@@ -681,14 +959,89 @@ void ProtoBotRemote::toggle_show_all_devices() {
     last_device_list_signature_.clear();
 }
 
+void ProtoBotRemote::toggle_shapes_view() {
+    if (!driving_view_) return;
+    shapes_view_ = !shapes_view_;
+    update_connected_subview();
+}
+
 void ProtoBotRemote::disconnect_and_return() {
     platform::clear_drive_keys();
+    shape_running_ = false;
+    active_shape_num_ = 0;
     client_.emergency_stop();
     client_.disconnect();
 }
 
 void ProtoBotRemote::emergency_stop() {
     platform::clear_drive_keys();
+    smoothed_x_ = 100.0;
+    smoothed_y_ = 100.0;
+    shape_running_ = false;
+    active_shape_num_ = 0;
+    client_.emergency_stop();
+}
+
+void ProtoBotRemote::select_prev_shape() {
+    if (selected_shape_index_ == 0) {
+        selected_shape_index_ = kShapePresets.size() - 1;
+    } else {
+        selected_shape_index_--;
+    }
+}
+
+void ProtoBotRemote::select_next_shape() {
+    selected_shape_index_ = (selected_shape_index_ + 1) % kShapePresets.size();
+}
+
+void ProtoBotRemote::trigger_shape_at(size_t index) {
+    if (index >= kShapePresets.size()) return;
+    selected_shape_index_ = index;
+    const uint8_t id = kShapePresets[index].id;
+    shape_running_ = true;
+    active_shape_num_ = id;
+    platform::ble::ProtoBotShapeCommand cmd{};
+    cmd.enabled = true;
+    cmd.shape_num = id;
+    cmd.size_thr = static_cast<uint8_t>(std::clamp(shape_size_, 10, 100));
+    cmd.loop = shape_loop_;
+    client_.send_shape(cmd);
+}
+
+void ProtoBotRemote::toggle_selected_shape() {
+    if (selected_shape_index_ >= kShapePresets.size()) return;
+    const uint8_t id = kShapePresets[selected_shape_index_].id;
+    if (shape_running_ && active_shape_num_ == id) {
+        stop_shape();
+    } else {
+        trigger_shape_at(selected_shape_index_);
+    }
+}
+
+void ProtoBotRemote::adjust_shape_size(int delta) {
+    shape_size_ = std::clamp(shape_size_ + delta, 10, 100);
+    if (shape_running_) {
+        trigger_shape_at(selected_shape_index_);
+    }
+}
+
+void ProtoBotRemote::toggle_shape_loop() {
+    shape_loop_ = !shape_loop_;
+    if (shape_running_) {
+        trigger_shape_at(selected_shape_index_);
+    }
+}
+
+void ProtoBotRemote::stop_shape() {
+    const uint8_t id = active_shape_num_ ? active_shape_num_ : kShapePresets[selected_shape_index_].id;
+    shape_running_ = false;
+    active_shape_num_ = 0;
+    platform::ble::ProtoBotShapeCommand cmd{};
+    cmd.enabled = false;
+    cmd.shape_num = id;
+    cmd.size_thr = static_cast<uint8_t>(std::clamp(shape_size_, 10, 100));
+    cmd.loop = false;
+    client_.send_shape(cmd);
     client_.emergency_stop();
 }
 

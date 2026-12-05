@@ -476,6 +476,10 @@ void DesktopSimulatorFrame::handle_event(const SDL_Event& event, bool& running) 
             }
             const bool pressed = event.type == SDL_KEYDOWN;
             const auto sym = event.key.keysym.sym;
+            if (sym == SDLK_LSHIFT || sym == SDLK_RSHIFT) {
+                platform::set_drive_boost(pressed);
+                return;
+            }
             const auto control = map_control_key(sym);
             if (control != 0) {
                 platform::update_drive_key(control, pressed);

@@ -64,8 +64,12 @@ struct BluezSession {
     std::string device_path;
     std::string joystick_char_path;
     std::string settings_char_path;
+    std::string shape_char_path;
+    std::string battery_char_path;
+    std::string metrics_char_path;
     bool joystick_without_response{false};
     bool settings_without_response{false};
+    bool shape_without_response{false};
 
     ~BluezSession() {
         if (bus) {
@@ -414,8 +418,12 @@ std::vector<ProtoBotDevice> collect_devices(BluezSession& session,
 bool resolve_gatt_characteristics(BluezSession& session, std::string& error_out) {
     session.joystick_char_path.clear();
     session.settings_char_path.clear();
+    session.shape_char_path.clear();
+    session.battery_char_path.clear();
+    session.metrics_char_path.clear();
     session.joystick_without_response = false;
     session.settings_without_response = false;
+    session.shape_without_response = false;
 
     const std::string prefix = session.device_path + "/";
     const auto started = std::chrono::steady_clock::now();
@@ -477,6 +485,16 @@ bool resolve_gatt_characteristics(BluezSession& session, std::string& error_out)
                             session.settings_without_response = has_wwr;
                             ble_log(std::string("Found SETTINGS char: ") + object_path +
                                     (has_wwr ? " (write-without-response)" : " (write-request)"));
+                        } else if (uuid_matches(uuid, kShapeUuid)) {
+                            session.shape_char_path = object_path;
+                            session.shape_without_response = has_wwr;
+                            ble_log(std::string("Found SHAPE char: ") + object_path);
+                        } else if (uuid_matches(uuid, kBatteryUuid)) {
+                            session.battery_char_path = object_path;
+                            ble_log(std::string("Found BATTERY char: ") + object_path);
+                        } else if (uuid_matches(uuid, kMetricsUuid)) {
+                            session.metrics_char_path = object_path;
+                            ble_log(std::string("Found METRICS char: ") + object_path);
                         }
                     }
                     g_variant_unref(char_props);
@@ -553,6 +571,98 @@ bool write_characteristic(GDBusConnection* bus,
     return true;
 }
 
+bool read_characteristic(GDBusConnection* bus,
+                         const std::string& char_path,
+                         std::vector<uint8_t>& out,
+                         std::string& error_out) {
+    out.clear();
+    if (!bus || char_path.empty()) {
+        error_out = "Characteristic unavailable";
+        return false;
+    }
+
+    GVariantBuilder opts_builder;
+    g_variant_builder_init(&opts_builder, G_VARIANT_TYPE_VARDICT);
+
+    GError* error = nullptr;
+    GVariant* reply = g_dbus_connection_call_sync(
+        bus,
+        kBluezService,
+        char_path.c_str(),
+        kGattCharInterface,
+        "ReadValue",
+        g_variant_new("(a{sv})", &opts_builder),
+        G_VARIANT_TYPE("(ay)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        1500,
+        nullptr,
+        &error);
+    if (!reply) {
+        error_out = take_gerror(error);
+        return false;
+    }
+
+    GVariant* bytes = g_variant_get_child_value(reply, 0);
+    if (bytes) {
+        gsize n = 0;
+        const auto* data = static_cast<const uint8_t*>(
+            g_variant_get_fixed_array(bytes, &n, sizeof(uint8_t)));
+        if (data && n > 0) {
+            out.assign(data, data + n);
+        }
+        g_variant_unref(bytes);
+    }
+    g_variant_unref(reply);
+    return !out.empty();
+}
+
+bool send_initial_handshake(BluezSession& session,
+                            const ProtoBotSettings& settings,
+                            std::string& error_out) {
+    // Let BlueZ finish internal GATT setup before the first ATT Write Request.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+    if (!session.settings_char_path.empty()) {
+        const auto pkt = settings.to_packet();
+        bool settings_ok = false;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            std::string werr;
+            if (write_characteristic(session.bus,
+                                     session.settings_char_path,
+                                     pkt.data(),
+                                     pkt.size(),
+                                     session.settings_without_response,
+                                     werr)) {
+                settings_ok = true;
+                break;
+            }
+            ble_log("Initial SETTINGS write attempt " + std::to_string(attempt + 1) +
+                    " failed: " + werr);
+            error_out = werr;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        if (!settings_ok) {
+            return false;
+        }
+        // Give ProtoBot's ESP32-C6 time to process isAppConnectionReady & EEPROM save.
+        std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    }
+
+    const uint8_t neutral[2] = {kAxisNeutral, kAxisNeutral};
+    std::string jerr;
+    if (!write_characteristic(session.bus,
+                              session.joystick_char_path,
+                              neutral,
+                              sizeof(neutral),
+                              session.joystick_without_response,
+                              jerr)) {
+        ble_log("Initial neutral JOYSTICK write failed: " + jerr);
+        error_out = jerr;
+        return false;
+    }
+    return true;
+}
+
 void disconnect_device(BluezSession& session) {
     if (!session.bus || session.device_path.empty()) {
         return;
@@ -578,6 +688,9 @@ void disconnect_device(BluezSession& session) {
     session.device_path.clear();
     session.joystick_char_path.clear();
     session.settings_char_path.clear();
+    session.shape_char_path.clear();
+    session.battery_char_path.clear();
+    session.metrics_char_path.clear();
 }
 
 #endif
@@ -615,6 +728,7 @@ ProtoBotClient::~ProtoBotClient() {
 void ProtoBotClient::start_scan() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto_reconnect_ = false;
         pending_action_ = PendingAction::StartScan;
     }
     cv_.notify_all();
@@ -648,6 +762,7 @@ void ProtoBotClient::connect(const std::string& device_id) {
 void ProtoBotClient::disconnect() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        auto_reconnect_ = false;
         target_x_ = kAxisNeutral;
         target_y_ = kAxisNeutral;
         joystick_dirty_ = true;
@@ -677,12 +792,25 @@ void ProtoBotClient::set_settings(const ProtoBotSettings& settings) {
     cv_.notify_all();
 }
 
+void ProtoBotClient::send_shape(const ProtoBotShapeCommand& shape) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        shape_ = shape;
+        shape_dirty_ = true;
+    }
+    cv_.notify_all();
+}
+
 void ProtoBotClient::emergency_stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         target_x_ = kAxisNeutral;
         target_y_ = kAxisNeutral;
         joystick_dirty_ = true;
+        if (shape_.enabled) {
+            shape_.enabled = false;
+            shape_dirty_ = true;
+        }
     }
     cv_.notify_all();
 }
@@ -708,6 +836,7 @@ void ProtoBotClient::worker_loop() {
         uint8_t tx_y = kAxisNeutral;
         bool joy_dirty = false;
         bool set_dirty = false;
+        bool shp_dirty = false;
         bool show_all = false;
 
         {
@@ -717,7 +846,8 @@ void ProtoBotClient::worker_loop() {
                 return stop_requested_ ||
                        pending_action_ != PendingAction::None ||
                        joystick_dirty_ ||
-                       settings_dirty_;
+                       settings_dirty_ ||
+                       shape_dirty_;
             });
 
             stop = stop_requested_;
@@ -729,6 +859,7 @@ void ProtoBotClient::worker_loop() {
             tx_y = target_y_;
             joy_dirty = joystick_dirty_;
             set_dirty = settings_dirty_;
+            shp_dirty = shape_dirty_;
             show_all = state_.show_all_devices;
         }
 
@@ -775,6 +906,8 @@ void ProtoBotClient::worker_loop() {
             state_.status_text = "Connected (simulated)";
             state_.last_x = kAxisNeutral;
             state_.last_y = kAxisNeutral;
+            state_.battery_percent = 87;
+            state_.heading_deg = 135;
             state_.packets_sent = 1; // initial settings packet
             settings_dirty_ = false;
             joystick_dirty_ = false;
@@ -804,13 +937,14 @@ void ProtoBotClient::worker_loop() {
             const auto now = clock::now();
             const bool driving = (tx_x != kAxisNeutral || tx_y != kAxisNeutral);
             const bool due = (now - last_tx) >= std::chrono::milliseconds(driving ? 40 : 250);
-            if (joy_dirty || set_dirty || due) {
+            if (joy_dirty || set_dirty || shp_dirty || due) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 state_.last_x = tx_x;
                 state_.last_y = tx_y;
-                state_.packets_sent += (set_dirty ? 1 : 0) + ((joy_dirty || due) ? 1 : 0);
+                state_.packets_sent += (set_dirty ? 1 : 0) + (shp_dirty ? 1 : 0) + ((joy_dirty || due) ? 1 : 0);
                 joystick_dirty_ = false;
                 settings_dirty_ = false;
+                shape_dirty_ = false;
                 last_tx = now;
             }
         }
@@ -820,7 +954,10 @@ void ProtoBotClient::worker_loop() {
     auto scan_started = clock::now();
     auto last_scan_poll = clock::now() - std::chrono::seconds(1);
     auto last_tx = clock::now();
+    auto last_battery_poll = clock::now() - std::chrono::seconds(10);
+    auto last_metrics_poll = clock::now() - std::chrono::seconds(10);
     int consecutive_write_errors = 0;
+    int consecutive_in_progress = 0;
 
     while (true) {
         PendingAction action = PendingAction::None;
@@ -831,7 +968,9 @@ void ProtoBotClient::worker_loop() {
         uint8_t tx_y = kAxisNeutral;
         bool joy_dirty = false;
         bool set_dirty = false;
+        bool shp_dirty = false;
         ProtoBotSettings cur_settings{};
+        ProtoBotShapeCommand cur_shape{};
         bool show_all = false;
 
         {
@@ -841,7 +980,8 @@ void ProtoBotClient::worker_loop() {
                 return stop_requested_ ||
                        pending_action_ != PendingAction::None ||
                        joystick_dirty_ ||
-                       settings_dirty_;
+                       settings_dirty_ ||
+                       shape_dirty_;
             });
 
             stop = stop_requested_;
@@ -853,7 +993,9 @@ void ProtoBotClient::worker_loop() {
             tx_y = target_y_;
             joy_dirty = joystick_dirty_;
             set_dirty = settings_dirty_;
+            shp_dirty = shape_dirty_;
             cur_settings = settings_;
+            cur_shape = shape_;
             show_all = state_.show_all_devices;
         }
 
@@ -965,6 +1107,13 @@ void ProtoBotClient::worker_loop() {
                         break;
                     }
                 }
+                if (dev_addr.empty() && device_id == last_device_id_) {
+                    dev_name = last_device_name_;
+                    dev_addr = last_device_address_;
+                }
+                last_device_id_ = device_id;
+                last_device_name_ = dev_name;
+                last_device_address_ = dev_addr;
             }
 
             std::string error;
@@ -1050,35 +1199,25 @@ void ProtoBotClient::worker_loop() {
                 continue;
             }
 
-            // Send initial 10-byte settings packet (matching ProtoBot joystick.ino)
-            if (!session.settings_char_path.empty()) {
-                const auto pkt = cur_settings.to_packet();
-                std::string write_err;
-                write_characteristic(session.bus,
-                                     session.settings_char_path,
-                                     pkt.data(),
-                                     pkt.size(),
-                                     session.settings_without_response,
-                                     write_err);
-                // Give ProtoBot's ESP32-C6 time to complete its EEPROM save on first connect.
-                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+            std::string handshake_err;
+            if (!send_initial_handshake(session, cur_settings, handshake_err)) {
+                disconnect_device(session);
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_.state = ConnectionState::Error;
+                state_.error_text = "Handshake: " + short_dbus_error(handshake_err);
+                state_.status_text = "Init write failed";
+                continue;
             }
 
-            // Send initial neutral joystick packet [100, 100]
-            const uint8_t neutral[2] = {kAxisNeutral, kAxisNeutral};
-            std::string joy_err;
-            write_characteristic(session.bus,
-                                 session.joystick_char_path,
-                                 neutral,
-                                 sizeof(neutral),
-                                 session.joystick_without_response,
-                                 joy_err);
-
             consecutive_write_errors = 0;
+            consecutive_in_progress = 0;
             last_tx = clock::now();
+            last_battery_poll = clock::now() - std::chrono::seconds(10);
+            last_metrics_poll = clock::now() - std::chrono::seconds(10);
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                auto_reconnect_ = true;
                 state_.state = ConnectionState::Connected;
                 state_.connected_name = dev_name;
                 state_.connected_address = dev_addr;
@@ -1086,8 +1225,117 @@ void ProtoBotClient::worker_loop() {
                 state_.error_text.clear();
                 state_.last_x = kAxisNeutral;
                 state_.last_y = kAxisNeutral;
+                state_.battery_percent = -1;
+                state_.heading_deg = -1;
                 state_.packets_sent = 1;
                 state_.write_errors = 0;
+                joystick_dirty_ = false;
+                settings_dirty_ = false;
+            }
+            continue;
+        }
+
+        if (cur_state == ConnectionState::Reconnecting) {
+            bool keep_reconnecting = false;
+            std::string target_id;
+            std::string target_addr;
+            std::string target_name;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                keep_reconnecting = auto_reconnect_;
+                target_id = last_device_id_;
+                target_addr = last_device_address_;
+                target_name = last_device_name_;
+            }
+            if (!keep_reconnecting || target_id.empty()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_.state = ConnectionState::Idle;
+                state_.status_text = "Disconnected";
+                continue;
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!auto_reconnect_ || stop_requested_ || pending_action_ != PendingAction::None) {
+                    continue;
+                }
+                state_.status_text = "Reconnecting...";
+            }
+
+            std::string err;
+            if (!ensure_bus_and_adapter(session, err)) {
+                continue;
+            }
+
+            // Try direct Connect first; if BlueZ pruned the object, run a short scan to find it again.
+            GError* gerr = nullptr;
+            GVariant* reply = g_dbus_connection_call_sync(session.bus,
+                                                          kBluezService,
+                                                          target_id.c_str(),
+                                                          kDeviceInterface,
+                                                          "Connect",
+                                                          nullptr,
+                                                          nullptr,
+                                                          G_DBUS_CALL_FLAGS_NONE,
+                                                          8000,
+                                                          nullptr,
+                                                          &gerr);
+            if (!reply) {
+                const std::string cerr = take_gerror(gerr);
+                ble_log("Auto-reconnect Connect failed: " + cerr);
+                if (cerr.find("UnknownObject") != std::string::npos) {
+                    std::string scan_err;
+                    if (start_discovery(session, scan_err)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+                        std::string poll_err;
+                        auto found = collect_devices(session, true, poll_err);
+                        stop_discovery(session);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                        for (const auto& d : found) {
+                            if ((!target_addr.empty() && d.address == target_addr) ||
+                                (!target_name.empty() && d.name == target_name)) {
+                                std::lock_guard<std::mutex> lock(mutex_);
+                                last_device_id_ = d.id;
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            g_variant_unref(reply);
+            session.device_path = target_id;
+
+            std::string gatt_err;
+            if (!resolve_gatt_characteristics(session, gatt_err)) {
+                ble_log("Auto-reconnect GATT resolve failed: " + gatt_err);
+                disconnect_device(session);
+                continue;
+            }
+
+            std::string handshake_err;
+            if (!send_initial_handshake(session, cur_settings, handshake_err)) {
+                ble_log("Auto-reconnect handshake failed: " + handshake_err);
+                disconnect_device(session);
+                continue;
+            }
+
+            consecutive_write_errors = 0;
+            consecutive_in_progress = 0;
+            last_tx = clock::now();
+            last_battery_poll = clock::now() - std::chrono::seconds(10);
+            last_metrics_poll = clock::now() - std::chrono::seconds(10);
+            ble_log("Auto-reconnected to " + target_id);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_.state = ConnectionState::Connected;
+                state_.connected_name = target_name.empty() ? "ProtoBot" : target_name;
+                state_.connected_address = target_addr;
+                state_.status_text = "Connected";
+                state_.error_text.clear();
+                state_.last_x = kAxisNeutral;
+                state_.last_y = kAxisNeutral;
                 joystick_dirty_ = false;
                 settings_dirty_ = false;
             }
@@ -1122,10 +1370,12 @@ void ProtoBotClient::worker_loop() {
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - last_tx).count();
             // Rate-limit joystick writes so we never flood BlueZ/ESP32-C6 ATT queues:
             // - Immediate on change (min 50ms spacing)
-            // - 100ms keepalive while actively driving
-            // - 1000ms heartbeat while idle at [100, 100]
+            // - 120ms keepalive while actively driving
+            // - 1500ms heartbeat while idle at [100, 100]
             const bool change_due = joy_dirty && elapsed_ms >= 50;
-            const bool periodic_due = elapsed_ms >= (driving ? 100 : 1000);
+            const bool periodic_due = elapsed_ms >= (driving ? 120 : 1500);
+
+            bool immediate_link_loss = false;
 
             if (set_dirty && !session.settings_char_path.empty()) {
                 const auto pkt = cur_settings.to_packet();
@@ -1141,9 +1391,14 @@ void ProtoBotClient::worker_loop() {
                 if (ok) {
                     state_.packets_sent++;
                     consecutive_write_errors = 0;
+                    consecutive_in_progress = 0;
                 } else {
                     ble_log("Settings write error: " + write_err);
-                    if (write_err.find("In Progress") == std::string::npos) {
+                    if (write_err.find("Not connected") != std::string::npos) {
+                        immediate_link_loss = true;
+                    } else if (write_err.find("In Progress") != std::string::npos) {
+                        consecutive_in_progress++;
+                    } else {
                         state_.write_errors++;
                         consecutive_write_errors++;
                         state_.error_text = "Settings: " + short_dbus_error(write_err);
@@ -1151,7 +1406,36 @@ void ProtoBotClient::worker_loop() {
                 }
             }
 
-            if (change_due || periodic_due) {
+            if (!immediate_link_loss && shp_dirty && !session.shape_char_path.empty()) {
+                const auto pkt = cur_shape.to_packet();
+                std::string write_err;
+                const bool ok = write_characteristic(session.bus,
+                                                     session.shape_char_path,
+                                                     pkt.data(),
+                                                     pkt.size(),
+                                                     session.shape_without_response,
+                                                     write_err);
+                std::lock_guard<std::mutex> lock(mutex_);
+                shape_dirty_ = false;
+                if (ok) {
+                    state_.packets_sent++;
+                    consecutive_write_errors = 0;
+                    consecutive_in_progress = 0;
+                } else {
+                    ble_log("Shape write error: " + write_err);
+                    if (write_err.find("Not connected") != std::string::npos) {
+                        immediate_link_loss = true;
+                    } else if (write_err.find("In Progress") != std::string::npos) {
+                        consecutive_in_progress++;
+                    } else {
+                        state_.write_errors++;
+                        consecutive_write_errors++;
+                        state_.error_text = "Shape: " + short_dbus_error(write_err);
+                    }
+                }
+            }
+
+            if (!immediate_link_loss && (change_due || periodic_due)) {
                 const uint8_t pkt[2] = {tx_x, tx_y};
                 std::string write_err;
                 const bool ok = write_characteristic(session.bus,
@@ -1168,9 +1452,14 @@ void ProtoBotClient::worker_loop() {
                     state_.last_y = tx_y;
                     state_.packets_sent++;
                     consecutive_write_errors = 0;
+                    consecutive_in_progress = 0;
                 } else {
                     ble_log("Joystick write error: " + write_err);
-                    if (write_err.find("In Progress") == std::string::npos) {
+                    if (write_err.find("Not connected") != std::string::npos) {
+                        immediate_link_loss = true;
+                    } else if (write_err.find("In Progress") != std::string::npos) {
+                        consecutive_in_progress++;
+                    } else {
                         state_.write_errors++;
                         consecutive_write_errors++;
                         state_.error_text = "Drive: " + short_dbus_error(write_err);
@@ -1178,16 +1467,53 @@ void ProtoBotClient::worker_loop() {
                 }
             }
 
-            if (consecutive_write_errors >= 5) {
-                ble_log("Disconnecting after 5 consecutive write errors");
+            // Poll battery & heading gently when not actively sending a joystick write
+            if (!immediate_link_loss && !driving && consecutive_write_errors == 0 &&
+                consecutive_in_progress == 0) {
+                if (!session.battery_char_path.empty() &&
+                    (now - last_battery_poll) >= std::chrono::milliseconds(3000)) {
+                    last_battery_poll = now;
+                    std::vector<uint8_t> raw;
+                    std::string rerr;
+                    if (read_characteristic(session.bus, session.battery_char_path, raw, rerr) &&
+                        !raw.empty()) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        state_.battery_percent = static_cast<int16_t>(raw[0]);
+                    }
+                } else if (!session.metrics_char_path.empty() &&
+                           (now - last_metrics_poll) >= std::chrono::milliseconds(1000)) {
+                    last_metrics_poll = now;
+                    std::vector<uint8_t> raw;
+                    std::string rerr;
+                    if (read_characteristic(session.bus, session.metrics_char_path, raw, rerr) &&
+                        raw.size() >= 2) {
+                        const uint16_t heading =
+                            static_cast<uint16_t>(raw[0]) |
+                            (static_cast<uint16_t>(raw[1]) << 8);
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        state_.heading_deg = static_cast<int16_t>(heading % 360U);
+                    }
+                }
+            }
+
+            if (immediate_link_loss || consecutive_write_errors >= 3 || consecutive_in_progress >= 4) {
+                ble_log("Link lost -> entering auto-reconnect");
                 disconnect_device(session);
                 std::lock_guard<std::mutex> lock(mutex_);
-                state_.state = ConnectionState::Error;
-                state_.connected_name.clear();
-                state_.connected_address.clear();
+                target_x_ = kAxisNeutral;
+                target_y_ = kAxisNeutral;
+                joystick_dirty_ = false;
                 state_.last_x = kAxisNeutral;
                 state_.last_y = kAxisNeutral;
-                state_.status_text = "Connection lost (Enter to reconnect)";
+                if (auto_reconnect_) {
+                    state_.state = ConnectionState::Reconnecting;
+                    state_.status_text = "Reconnecting...";
+                } else {
+                    state_.state = ConnectionState::Error;
+                    state_.connected_name.clear();
+                    state_.connected_address.clear();
+                    state_.status_text = "Connection lost";
+                }
             }
         }
     }
